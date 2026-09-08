@@ -3,16 +3,66 @@ Batch Processing Module for Image Watermarking.
 Manages parallel watermarking of images with enhanced error handling and logging.
 """
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Generator, Optional, Tuple, List
 from datetime import datetime
 import logging
+import os
 import shutil
+import uuid
 
 from tqdm import tqdm
+from mil_kit.concurrency import ProcessJob, run_process_jobs
 from mil_kit.watermark.add import WatermarkProcessor
 from mil_kit.meta.copyright import MetadataParser
+
+
+def _process_watermark_job(
+    image_path: Path,
+    dest_path: Path,
+    temp_path: Path,
+    watermark_text: str,
+    opacity: float,
+    output_format: str,
+    max_resolution: Optional[int],
+    overwrite: bool,
+) -> Tuple[str, str]:
+    """Watermark one image inside an isolated child process."""
+    try:
+        if dest_path.exists() and not overwrite:
+            return (
+                "skipped",
+                f"⊘ {image_path.name}: Skipped (output exists, overwrite=False)",
+            )
+
+        processor = WatermarkProcessor(
+            file_path=image_path,
+            watermark_text=watermark_text,
+            opacity=opacity,
+        )
+        processor.load()
+        processor.apply_text_watermark()
+        processor.export(
+            output_path=str(temp_path),
+            format=output_format,
+            max_resolution=max_resolution,
+        )
+        os.replace(temp_path, dest_path)
+        return (
+            "success",
+            f"✓ {image_path.name} [{watermark_text}] → {dest_path.name}",
+        )
+    except FileNotFoundError as exc:
+        return "failed", f"✗ {image_path.name}: File not found - {exc}"
+    except PermissionError as exc:
+        return "failed", f"✗ {image_path.name}: Permission denied - {exc}"
+    except Exception as exc:
+        return "failed", f"✗ {image_path.name}: Processing failed - {exc}"
+    finally:
+        try:
+            temp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 class WatermarkJob:
@@ -35,7 +85,7 @@ class WatermarkJob:
     Features:
     - Metadata-driven per-file watermark text via ``MetadataParser``
     - Unmatched files copied to a ``no_metadata/`` directory for review
-    - Parallel processing using ThreadPoolExecutor
+    - Parallel processing in disposable child processes
     - Progress tracking with tqdm
     - Detailed logging and error handling
     - Flexible output options
@@ -54,6 +104,7 @@ class WatermarkJob:
         output_format: str = "png",
         opacity: float = 0.8,
         max_workers: Optional[int] = None,
+        file_timeout: float = 300.0,
         max_resolution: Optional[int] = None,
         limit: Optional[int] = None,
         log_file: Optional[str] = None,
@@ -77,6 +128,7 @@ class WatermarkJob:
             output_format (str): Output image format (e.g. ``"png"``). Defaults to ``"png"``.
             opacity (float): Watermark opacity between 0.0 and 1.0. Defaults to 0.8.
             max_workers (int | None): Maximum parallel workers. None uses CPU count.
+            file_timeout (float): Maximum processing time per file in seconds.
             max_resolution (int | None): Maximum output image dimension in pixels.
             limit (int | None): Maximum number of files to process.
             log_file (str | None): Path to a log file. None disables file logging.
@@ -101,10 +153,16 @@ class WatermarkJob:
         self.output_format = output_format.lower()
         self.opacity = opacity
         self.max_workers = max_workers
+        self.file_timeout = file_timeout
         self.max_resolution = max_resolution
         self.limit = limit
         self.overwrite = overwrite
         self.verbose = verbose
+
+        if self.max_workers is not None and self.max_workers < 1:
+            raise ValueError("max_workers must be at least 1.")
+        if self.file_timeout <= 0:
+            raise ValueError("file_timeout must be greater than 0 seconds.")
 
         if not self.input_dir.exists():
             raise FileNotFoundError(
@@ -186,6 +244,7 @@ class WatermarkJob:
         self.logger.info(f"  Recursive:        {self.recursive}")
         self.logger.info(f"  Output Format:    {self.output_format}")
         self.logger.info(f"  Max Workers:      {self.max_workers or 'Auto (CPU count)'}")
+        self.logger.info(f"  File Timeout:     {self.file_timeout:g} seconds")
         self.logger.info(f"  Max Resolution:   {self.max_resolution or 'No limit'}")
         self.logger.info(f"  Limit:            {self.limit or 'No limit'}")
         self.logger.info(f"  Overwrite:        {self.overwrite}")
@@ -224,10 +283,7 @@ class WatermarkJob:
 
         self.logger.info(f"Found {total_files} image file(s) in {self.input_dir}")
 
-        if total_files == 1:
-            self._process_single_file_wrapper(files[0])
-        else:
-            self._process_multiple_files(files, total_files)
+        self._process_multiple_files(files, total_files)
 
         self.stats["end_time"] = datetime.now()
         self._print_summary(total_files)
@@ -240,121 +296,103 @@ class WatermarkJob:
         return self.stats
 
     def _process_multiple_files(self, files: List[Path], total_files: int) -> None:
-        """
-        Submit all image files to a thread pool and collect results as they complete.
+        """Process files concurrently with timeout and crash isolation."""
+        jobs = []
+        immediate_results = []
 
-        Args:
-            files (List[Path]): Image paths to process.
-            total_files (int): Total count used for the tqdm progress bar.
-        """
-        with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
-            futures = {
-                executor.submit(self._process_single_file, path): path
-                for path in files
-            }
-
-            with tqdm(
-                total=total_files,
-                desc="Watermarking images",
-                unit="file",
-                disable=not self.verbose,
-            ) as pbar:
-                for future in as_completed(futures):
-                    image_path = futures[future]
-                    try:
-                        success, message = future.result()
-                        self._update_stats(success, image_path if not success else None)
-                        if self.verbose:
-                            tqdm.write(message)
-                    except Exception as e:
-                        self._update_stats(False, image_path)
-                        error_msg = f"✗ {image_path.name}: Unexpected error - {e}"
-                        if self.verbose:
-                            tqdm.write(error_msg)
-                        self.logger.error(error_msg)
-
-                    pbar.update(1)
-
-    def _process_single_file_wrapper(self, image_path: Path) -> None:
-        """
-        Process a single file outside the thread pool and log the result.
-
-        Args:
-            image_path (Path): Path to the image to process.
-        """
-        try:
-            success, message = self._process_single_file(image_path)
-            self._update_stats(success, image_path if not success else None)
-            self.logger.info(message)
-        except Exception as e:
-            self._update_stats(False, image_path)
-            self.logger.error(f"✗ {image_path.name}: Unexpected error - {e}")
-
-    def _process_single_file(self, image_path: Path) -> Tuple[bool, str]:
-        """
-        Resolve watermark text then run the load → watermark → export pipeline.
-
-        Watermark text resolution order:
-
-        1. Metadata lookup by file stem (MIL number).
-        2. Static fallback ``watermark_text``.
-        3. No metadata — the file is appended to ``no_metadata_files``,
-           its counter is incremented, and processing is skipped.
-
-        Args:
-            image_path (Path): Source image path.
-
-        Returns:
-            Tuple[bool, str]: A ``(success, message)`` pair where ``success``
-                indicates whether the file was processed without error and
-                ``message`` is a human-readable status string.
-        """
-        try:
+        for image_path in files:
             watermark_text, queried_key = self._resolve_watermark_text(image_path)
-
             if not watermark_text:
-                self.no_metadata_files.append(image_path)
-                self.stats["no_metadata"] += 1
                 key_info = (
                     f"'{image_path.stem}' (key: '{queried_key}')"
                     if queried_key and queried_key != image_path.stem
                     else f"'{image_path.stem}'"
                 )
-                return (
-                    False,
-                    f"? {image_path.name}: No metadata match for MIL# {key_info} — queued for review",
+                immediate_results.append(
+                    (
+                        image_path,
+                        "no_metadata",
+                        f"? {image_path.name}: No metadata match for MIL# "
+                        f"{key_info} — queued for review",
+                    )
                 )
+                continue
 
             dest_path = self._generate_output_path(image_path)
-
-            if dest_path.exists() and not self.overwrite:
-                self.stats["skipped"] += 1
-                return (
-                    False,
-                    f"⊘ {image_path.name}: Skipped (output exists, overwrite=False)",
+            temp_path = dest_path.with_name(
+                f".{dest_path.name}.{uuid.uuid4().hex}.tmp"
+            )
+            jobs.append(
+                ProcessJob(
+                    path=image_path,
+                    args=(
+                        image_path,
+                        dest_path,
+                        temp_path,
+                        watermark_text,
+                        self.opacity,
+                        self.output_format,
+                        self.max_resolution,
+                        self.overwrite,
+                    ),
+                    cleanup_paths=(temp_path,),
                 )
-
-            processor = WatermarkProcessor(
-                file_path=image_path,
-                watermark_text=watermark_text,
-                opacity=self.opacity,
-            )
-            processor.load()
-            processor.apply_text_watermark()
-            processor.export(
-                output_path=str(dest_path),
-                format=self.output_format,
-                max_resolution=self.max_resolution,
             )
 
-            return True, f"✓ {image_path.name} [{watermark_text}] → {dest_path.name}"
+        worker_count = self.max_workers or (os.cpu_count() or 1)
+        outcomes = run_process_jobs(
+            jobs,
+            _process_watermark_job,
+            max_workers=worker_count,
+            timeout=self.file_timeout,
+        )
 
-        except FileNotFoundError as e:
-            return False, f"✗ {image_path.name}: File not found - {e}"
-        except PermissionError as e:
-            return False, f"✗ {image_path.name}: Permission denied - {e}"
-        except Exception as e:
-            return False, f"✗ {image_path.name}: Processing failed - {e}"
+        with tqdm(
+            total=total_files,
+            desc="Watermarking images",
+            unit="file",
+            disable=not self.verbose,
+        ) as pbar:
+            for image_path, status, message in immediate_results:
+                self._record_result(image_path, status, message)
+                pbar.update(1)
+
+            for outcome in outcomes:
+                image_path = outcome.job.path
+                if outcome.result is not None:
+                    status, message = outcome.result
+                elif outcome.timed_out:
+                    status = "failed"
+                    message = f"✗ {image_path.name}: {outcome.error}"
+                elif outcome.crashed:
+                    status = "failed"
+                    message = (
+                        f"✗ {image_path.name}: Worker crashed - {outcome.error}"
+                    )
+                else:
+                    status = "failed"
+                    message = (
+                        f"✗ {image_path.name}: Unexpected worker error - "
+                        f"{outcome.error}"
+                    )
+
+                self._record_result(image_path, status, message)
+                pbar.update(1)
+
+    def _record_result(
+        self, image_path: Path, status: str, message: str
+    ) -> None:
+        """Update parent-owned state and report one terminal file result."""
+        self._update_stats(
+            status,
+            image_path if status == "failed" else None,
+        )
+        if status == "no_metadata":
+            self.no_metadata_files.append(image_path)
+        if self.verbose:
+            tqdm.write(message)
+        if status == "failed":
+            self.logger.error(message)
 
     def _resolve_watermark_text(
         self, image_path: Path
@@ -390,20 +428,16 @@ class WatermarkJob:
 
         return self.watermark_text, queried_key
 
-    def _update_stats(self, success: bool, failed_path: Optional[Path] = None) -> None:
-        """
-        Increment success or failure counters and record the failed path if applicable.
-
-        Files routed to ``no_metadata_files`` are tracked separately and do
-        not pass through this method — they are appended directly inside
-        ``_process_single_file`` to keep their handling self-contained.
-
-        Args:
-            success (bool): Whether the file was processed successfully.
-            failed_path (Path | None): Path to record when ``success`` is False.
-        """
-        if success:
+    def _update_stats(
+        self, status: str, failed_path: Optional[Path] = None
+    ) -> None:
+        """Record a terminal outcome in the parent process."""
+        if status == "success":
             self.stats["success"] += 1
+        elif status == "skipped":
+            self.stats["skipped"] += 1
+        elif status == "no_metadata":
+            self.stats["no_metadata"] += 1
         else:
             self.stats["failed"] += 1
             if failed_path:

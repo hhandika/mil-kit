@@ -11,6 +11,8 @@ A Python toolkit for batch processing images, with a focus on PSD to image conve
 - **Two main commands**: `export` and `watermark`.
 - 🚀 Batch process multiple files in a directory.
 - ⚡ Parallel processing for faster execution.
+- 🛡️ Per-file process isolation and timeouts prevent corrupt files from
+  stalling a batch.
 - 📊 Progress bar with detailed status.
 - 📁 Support for recursive directory processing.
 - ⚡ Preserve folder structure in output.
@@ -88,6 +90,7 @@ mil-kit watermark -d /path/to/images --meta-file /path/to/metadata.csv -t "Defau
 - `--max-resolution`: Set maximum resolution for output images.
 - `--limit`: Limit the number of files to process.
 - `--max-workers`: Maximum number of parallel workers (default: CPU count).
+- `--file-timeout`: Maximum processing time per file in seconds (default: 300).
 - `--log-file`: Path to a log file.
 - `--no-overwrite`: Skip files that already exist in the output directory.
 - `--quiet`: Suppress detailed progress output.
@@ -123,7 +126,8 @@ job = BatchJob(
     output_dir="./output",
     recursive=True,
     output_format="png",
-    max_workers=4
+    max_workers=4,
+    file_timeout=300,
 )
 job.run()
 ```
@@ -146,9 +150,18 @@ job = WatermarkJob(
     meta_file="metadata.csv",
     watermark_text="Default Watermark",
     output_dir="watermarked_output",
+    file_timeout=300,
 )
 job.run()
 ```
+
+Batch jobs publish each output atomically. Files that fail, crash their worker,
+or exceed `file_timeout` are recorded as failed while the remaining files
+continue processing.
+
+Because batch jobs use multiprocessing, standalone Python scripts should call
+`job.run()` from an `if __name__ == "__main__":` guard on platforms that
+start child processes with `spawn`.
 
 ## Requirements
 

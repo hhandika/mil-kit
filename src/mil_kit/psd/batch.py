@@ -3,15 +3,60 @@ Batch Processing Module for PSD Files
 Manages parallel processing of PSD files with enhanced error handling and logging.
 """
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Generator, Optional, Tuple, List
 from datetime import datetime
 import logging
 from tqdm import tqdm
+from mil_kit.concurrency import ProcessJob, run_process_jobs
 from mil_kit.psd.processor import PSDProcessor
 import os
 import shutil
+import uuid
+
+
+def _process_psd_job(
+    psd_path: Path,
+    dest_path: Path,
+    temp_path: Path,
+    output_format: str,
+    max_resolution: Optional[int],
+    overwrite: bool,
+) -> Tuple[str, str, int]:
+    """Process one PSD inside an isolated child process."""
+    try:
+        if dest_path.exists() and not overwrite:
+            return (
+                "skipped",
+                f"⊘ {psd_path.name}: Skipped (output exists, overwrite=False)",
+                0,
+            )
+
+        processor = PSDProcessor(psd_path)
+        processor.load()
+        count = processor.hide_non_image_layers()
+        processor.export(
+            temp_path,
+            format=output_format,
+            max_resolution=max_resolution,
+        )
+        os.replace(temp_path, dest_path)
+        return (
+            "success",
+            f"✓ {psd_path.name}: Hidden {count} text layer(s) → {dest_path.name}",
+            count,
+        )
+    except FileNotFoundError as exc:
+        return "failed", f"✗ {psd_path.name}: File not found - {exc}", 0
+    except PermissionError as exc:
+        return "failed", f"✗ {psd_path.name}: Permission denied - {exc}", 0
+    except Exception as exc:
+        return "failed", f"✗ {psd_path.name}: Processing failed - {exc}", 0
+    finally:
+        try:
+            temp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 class BatchJob:
@@ -19,7 +64,7 @@ class BatchJob:
     Manages the processing of a directory of files with parallel execution.
 
     Features:
-    - Parallel processing using ThreadPoolExecutor
+    - Parallel processing in disposable child processes
     - Progress tracking with tqdm
     - Detailed logging and error handling
     - Flexible output options
@@ -35,6 +80,7 @@ class BatchJob:
         recursive: bool = False,
         output_format: str = "png",
         max_workers: Optional[int] = None,
+        file_timeout: float = 300.0,
         max_resolution: Optional[int] = None,
         limit: Optional[int] = None,
         log_file: Optional[str] = None,
@@ -50,6 +96,7 @@ class BatchJob:
             recursive: Search subdirectories recursively
             output_format: Output image format (png, jpg, etc.)
             max_workers: Max parallel workers (None = CPU count)
+            file_timeout: Maximum processing time per file in seconds
             log_file: Path to log file (None = no file logging)
             overwrite: Overwrite existing output files
             verbose: Print detailed progress messages
@@ -58,10 +105,16 @@ class BatchJob:
         self.recursive = recursive
         self.output_format = output_format.lower()
         self.max_workers = max_workers
+        self.file_timeout = file_timeout
         self.max_resolution = max_resolution
         self.limit = limit
         self.overwrite = overwrite
         self.verbose = verbose
+
+        if self.max_workers is not None and self.max_workers < 1:
+            raise ValueError("max_workers must be at least 1.")
+        if self.file_timeout <= 0:
+            raise ValueError("file_timeout must be greater than 0 seconds.")
 
         # Validate input directory
         if not self.input_dir.exists():
@@ -142,6 +195,7 @@ class BatchJob:
         self.logger.info(
             f"Max Workers: {self.max_workers or 'Auto (CPU count)'}"
         )
+        self.logger.info(f"File Timeout: {self.file_timeout:g} seconds")
         self.logger.info(f"Max Resolution: {self.max_resolution or 'No limit'}")
         self.logger.info(f"Limit: {self.limit or 'No limit'}")
         self.logger.info(f"Overwrite Existing: {self.overwrite}")
@@ -174,145 +228,96 @@ class BatchJob:
             f"Found {total_files} PSD file(s) in {self.input_dir}"
         )
 
-        if total_files == 1:
-            # Single file - no need for parallelism
-            self._process_single_file_wrapper(files[0])
-        else:
-            # Multiple files - use parallel processing
-            self._process_multiple_files(files, total_files)
+        self._process_multiple_files(files, total_files)
 
         self.stats["end_time"] = datetime.now()
         self._print_summary(total_files)
         if self.failed_files:
             self._copy_failed_file()
 
+        return self.stats
+
     def _process_multiple_files(
         self, files: List[Path], total_files: int
     ):
-        """Process multiple files in parallel."""
-        with ThreadPoolExecutor(
-            max_workers=self.max_workers
-        ) as executor:
-            # Submit all tasks
-            futures = {
-                executor.submit(
-                    self._process_single_file, psd_path
-                ): psd_path
-                for psd_path in files
-            }
-
-            with tqdm(
-                total=total_files,
-                desc="Processing PSD files",
-                unit="file",
-                disable=not self.verbose,
-            ) as pbar:
-                for future in as_completed(futures):
-                    psd_path = futures[future]
-
-                    try:
-                        success, message, count = future.result()
-                        self._update_stats(
-                            success,
-                            count,
-                            psd_path if not success else None,
-                        )
-
-                        if self.verbose:
-                            tqdm.write(message)
-
-                    except Exception as e:
-                        self._update_stats(False, 0, psd_path)
-                        error_msg = f"✗ {psd_path.name}: Unexpected error - {e}"
-                        if self.verbose:
-                            tqdm.write(error_msg)
-                        self.logger.error(error_msg)
-
-                    pbar.update(1)
-
-    def _process_single_file_wrapper(self, psd_path: Path):
-        """Wrapper for processing a single file (non-parallel)."""
-        try:
-            success, message, count = self._process_single_file(
-                psd_path
-            )
-            self._update_stats(
-                success, count, psd_path if not success else None
-            )
-            self.logger.info(message)
-        except Exception as e:
-            self._update_stats(False, 0, psd_path)
-            error_msg = f"✗ {psd_path.name}: Unexpected error - {e}"
-            self.logger.error(error_msg)
-
-    def _process_single_file(
-        self, psd_path: Path
-    ) -> Tuple[bool, str, int]:
-        """
-        Process a single PSD file.
-
-        Returns:
-            Tuple of (success: bool, message: str, layers_hidden: int)
-        """
-        try:
+        """Process files concurrently with timeout and crash isolation."""
+        jobs = []
+        for psd_path in files:
             dest_path = self._generate_output_path(psd_path)
-
-            # Check if output exists and overwrite is disabled
-            if dest_path.exists() and not self.overwrite:
-                return (
-                    False,
-                    f"⊘ {psd_path.name}: Skipped (output exists, overwrite=False)",
-                    0,
+            temp_path = dest_path.with_name(
+                f".{dest_path.name}.{uuid.uuid4().hex}.tmp"
+            )
+            jobs.append(
+                ProcessJob(
+                    path=psd_path,
+                    args=(
+                        psd_path,
+                        dest_path,
+                        temp_path,
+                        self.output_format,
+                        self.max_resolution,
+                        self.overwrite,
+                    ),
+                    cleanup_paths=(temp_path,),
                 )
-
-            # Load and process PSD
-            processor = PSDProcessor(psd_path)
-            processor.load()
-
-            # Hide text layers
-            count = processor.hide_non_image_layers()
-
-            # Export to specified format
-            processor.export(dest_path, format=self.output_format, 
-                             max_resolution=self.max_resolution)
-
-            return (
-                True,
-                f"✓ {psd_path.name}: Hidden {count} text layer(s) → {dest_path.name}",
-                count,
             )
 
-        except FileNotFoundError as e:
-            return (
-                False,
-                f"✗ {psd_path.name}: File not found - {e}",
-                0,
-            )
+        worker_count = self.max_workers or (os.cpu_count() or 1)
+        outcomes = run_process_jobs(
+            jobs,
+            _process_psd_job,
+            max_workers=worker_count,
+            timeout=self.file_timeout,
+        )
 
-        except PermissionError as e:
-            return (
-                False,
-                f"✗ {psd_path.name}: Permission denied - {e}",
-                0,
-            )
+        with tqdm(
+            total=total_files,
+            desc="Processing PSD files",
+            unit="file",
+            disable=not self.verbose,
+        ) as pbar:
+            for outcome in outcomes:
+                psd_path = outcome.job.path
+                if outcome.result is not None:
+                    status, message, count = outcome.result
+                elif outcome.timed_out:
+                    status, count = "failed", 0
+                    message = f"✗ {psd_path.name}: {outcome.error}"
+                elif outcome.crashed:
+                    status, count = "failed", 0
+                    message = (
+                        f"✗ {psd_path.name}: Worker crashed - {outcome.error}"
+                    )
+                else:
+                    status, count = "failed", 0
+                    message = (
+                        f"✗ {psd_path.name}: Unexpected worker error - "
+                        f"{outcome.error}"
+                    )
 
-        except Exception as e:
-            return (
-                False,
-                f"✗ {psd_path.name}: Processing failed - {e}",
-                0,
-            )
+                self._update_stats(
+                    status,
+                    count,
+                    psd_path if status == "failed" else None,
+                )
+                if self.verbose:
+                    tqdm.write(message)
+                if status == "failed":
+                    self.logger.error(message)
+                pbar.update(1)
 
     def _update_stats(
         self,
-        success: bool,
+        status: str,
         layers_hidden: int,
         failed_path: Optional[Path] = None,
     ):
         """Update processing statistics."""
-        if success:
+        if status == "success":
             self.stats["success"] += 1
             self.stats["total_layers_hidden"] += layers_hidden
+        elif status == "skipped":
+            self.stats["skipped"] += 1
         else:
             self.stats["failed"] += 1
             if failed_path:

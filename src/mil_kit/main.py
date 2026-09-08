@@ -51,6 +51,12 @@ def add_common_args(parser: argparse.ArgumentParser) -> None:
         help="Maximum number of parallel workers (default: CPU count)",
     )
     parser.add_argument(
+        "--file-timeout",
+        type=float,
+        default=300.0,
+        help="Maximum processing time per file in seconds (default: 300)",
+    )
+    parser.add_argument(
         "--log-file",
         help="Path to log file",
     )
@@ -162,6 +168,7 @@ def run_export(args: argparse.Namespace) -> None:
         recursive=args.recursive,
         output_format=args.output_format,
         max_workers=args.max_workers,
+        file_timeout=args.file_timeout,
         max_resolution=args.max_resolution,
         limit=args.limit,
         log_file=args.log_file,
@@ -188,6 +195,7 @@ def run_watermark(args: argparse.Namespace) -> None:
         output_format=args.output_format,
         opacity=args.opacity,
         max_workers=args.max_workers,
+        file_timeout=args.file_timeout,
         max_resolution=args.max_resolution,
         limit=args.limit,
         log_file=args.log_file,
