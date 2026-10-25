@@ -41,7 +41,7 @@ uv add mil-kit
 
 ### Command Line
 
-`mil-kit` provides two main commands: `export` and `watermark`.
+`mil-kit` provides the following commands: `export`, `watermark`, `mdd`, and `audit`.
 
 #### `export`
 
@@ -78,6 +78,18 @@ Use a metadata file with a fallback watermark for images with no match:
 ```bash
 mil-kit watermark -d /path/to/images --meta-file /path/to/metadata.csv -t "Default Watermark" --opacity 0.5
 ```
+
+#### `audit`
+
+Flag MIL images whose photo location country (the first comma-separated part of `Location Where Image Taken`) is not in the species' MDD `countryDistribution`. Only flagged records are written, with a `status` of `outside_range`, `species_not_in_mdd`, or `unrecognized_location`. Records without a location and domesticated species are skipped.
+
+Each flagged record also has a `setting` based on location keywords: `captive` (zoos, wildlife parks, aquariums, labs, breeding centers), `museum` (museum specimens), or `wild` (no keyword found). Filter `setting == wild` to review out-of-range photos of wild animals.
+
+```bash
+mil-kit audit --mil-file /path/to/mil.xlsx --mdd-file /path/to/MDD.csv
+```
+
+The CSV is written to `results/mil_country_audit.csv` by default. Use `-o` to change it.
 
 ### Options
 

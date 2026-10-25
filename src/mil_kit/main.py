@@ -6,6 +6,7 @@ from pathlib import Path
 from mil_kit.psd.batch import BatchJob
 from mil_kit.watermark.batch import WatermarkJob
 from mil_kit.meta.mdd import MetadataForMdd
+from mil_kit.meta.audit import MilCountryAudit
 
 
 def get_version() -> str:
@@ -158,6 +159,30 @@ def get_arg() -> argparse.ArgumentParser:
         help="Output path for the exported JSON file",
     )
 
+    # --- audit subcommand ---
+    audit_parser = subparsers.add_parser(
+        "audit",
+        help="Flag MIL images taken outside the species' MDD country distribution",
+    )
+    audit_parser.add_argument(
+        "--mil-file",
+        required=True,
+        type=Path,
+        help="Path to the MIL metadata file (CSV or Excel)",
+    )
+    audit_parser.add_argument(
+        "--mdd-file",
+        required=True,
+        type=Path,
+        help="Path to the MDD metadata file (CSV or Excel)",
+    )
+    audit_parser.add_argument(
+        "-o", "--output",
+        type=Path,
+        default=Path("results/mil_country_audit.csv"),
+        help="Output path for the audit CSV (default: results/mil_country_audit.csv)",
+    )
+
     return parser
 
 
@@ -214,6 +239,14 @@ def run_mdd(args: argparse.Namespace) -> None:
     job.to_json(args.output)
 
 
+def run_audit(args: argparse.Namespace) -> None:
+    job = MilCountryAudit(
+        mil_path=args.mil_file,
+        mdd_path=args.mdd_file,
+    )
+    job.to_csv(args.output)
+
+
 def main() -> None:
     parser = get_arg()
     args = parser.parse_args()
@@ -226,6 +259,7 @@ def main() -> None:
         "export": run_export,
         "watermark": run_watermark,
         "mdd": run_mdd,
+        "audit": run_audit,
     }
 
     try:

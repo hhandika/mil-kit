@@ -2,10 +2,11 @@
 Merge metadata with mdd metadata then export as JSON.
 """
 import polars as pl
-import re
 
 from PIL import Image
 from pathlib import Path
+
+from mil_kit.meta.utils import clean_column_names, load_file
 
 MIL_COL = ["milNo", "genus", "specificEpithet", "descriptionOfImage", "photographer", "locationWhereImageTaken", "distributionOfSpecies", "dateImageTaken"]
 MDD_COLS = ["id", "genus", "specificEpithet"]
@@ -142,38 +143,9 @@ class MetadataForMdd:
 
 
     def _clean_column_names(self, df: pl.DataFrame) -> pl.DataFrame:
-        """
-        Clean column names by stripping whitespace, replacing '#' with 'No',
-        removing special characters, and converting to camelCase.
-
-        Args:
-            df (pl.DataFrame): Input dataframe with raw column names.
-
-        Returns:
-            pl.DataFrame: Dataframe with cleaned column names.
-        """
-        def to_camel(col: str) -> str:
-            col = col.strip().replace("#", "No")
-            col = re.sub(r"[^\w\s]", "", col)     
-            words = re.sub(r"([a-z])([A-Z])", r"\1 \2", col).split()
-            return words[0].lower() + "".join(w.capitalize() for w in words[1:])
-
-        return df.rename(to_camel)
-
-
+        """Clean column names to camelCase. See ``utils.clean_column_names``."""
+        return clean_column_names(df)
 
     def _load_file(self, file_path: Path) -> pl.DataFrame:
-        """
-        Dispatch file loading based on the file extension.
-
-        Polars reads all columns as strings (``infer_schema_length=0``) to
-        prevent MIL numbers from being silently cast to floats or integers,
-        which would break string-based key matching.
-
-        Returns:
-            pl.DataFrame: Raw dataframe from the source file.
-        """
-        suffix = file_path.suffix.lower()
-        if suffix in (".xlsx", ".xls"):
-            return pl.read_excel(file_path, infer_schema_length=0)
-        return pl.read_csv(file_path, infer_schema_length=0)
+        """Load a CSV or Excel file as strings. See ``utils.load_file``."""
+        return load_file(file_path)
