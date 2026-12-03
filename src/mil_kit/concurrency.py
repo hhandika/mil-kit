@@ -139,7 +139,13 @@ def run_process_jobs(
             )
 
             for item in list(active):
-                if item.receiver in ready:
+                # A worker can send its result and exit after wait() returns.
+                # Check the pipe once more after seeing it exit, so a finished
+                # job is never reported as a crash.
+                has_message = item.receiver in ready or (
+                    not item.process.is_alive() and item.receiver.poll()
+                )
+                if has_message:
                     try:
                         successful, payload = item.receiver.recv()
                     except EOFError:

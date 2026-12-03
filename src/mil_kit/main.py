@@ -7,6 +7,7 @@ from mil_kit.psd.batch import BatchJob
 from mil_kit.watermark.batch import WatermarkJob
 from mil_kit.meta.mdd import MetadataForMdd
 from mil_kit.meta.audit import MilCountryAudit
+from mil_kit.pipeline import PipelineJob
 
 
 def get_version() -> str:
@@ -36,6 +37,11 @@ def add_common_args(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Process subdirectories recursively",
     )
+    add_processing_args(parser)
+
+
+def add_processing_args(parser: argparse.ArgumentParser) -> None:
+    """Flags shared by every image-processing command."""
     parser.add_argument(
         "--max-resolution",
         type=int,
@@ -128,6 +134,56 @@ def get_arg() -> argparse.ArgumentParser:
         default=0.8,
         help="Watermark opacity between 0.0 and 1.0 (default: 0.8)",
     )
+
+    # --- process subcommand ---
+    process_parser = subparsers.add_parser(
+        "process",
+        help=(
+            "Verify zip downloads, extract PSDs, export to PNG, and "
+            "watermark in one step"
+        ),
+    )
+    process_parser.add_argument(
+        "-i", "--input",
+        required=True,
+        nargs="+",
+        help="Zip file(s), or directories containing zip files",
+    )
+    process_parser.add_argument(
+        "-o", "--output",
+        required=True,
+        help="Output directory for the watermarked PNG files",
+    )
+    process_source = process_parser.add_argument_group(
+        "watermark source (at least one required)"
+    )
+    process_source.add_argument(
+        "-m", "--meta-file",
+        help="Path to an Excel or CSV metadata file (matched by MIL#)",
+    )
+    process_source.add_argument(
+        "-t", "--text",
+        help="Static fallback watermark text for files with no metadata match",
+    )
+    process_parser.add_argument(
+        "--opacity",
+        type=float,
+        default=0.8,
+        help="Watermark opacity between 0.0 and 1.0 (default: 0.8)",
+    )
+    process_parser.add_argument(
+        "--work-dir",
+        help=(
+            "Where to put intermediate files "
+            "(default: a .mil-kit-work folder inside the output directory)"
+        ),
+    )
+    process_parser.add_argument(
+        "--keep-intermediate",
+        action="store_true",
+        help="Keep the extracted PSDs and unwatermarked PNGs",
+    )
+    add_processing_args(process_parser)
 
     # --- mdd subcommand ---
     mdd_parser = subparsers.add_parser(
@@ -230,6 +286,33 @@ def run_watermark(args: argparse.Namespace) -> None:
     job.run()
 
 
+def run_process(args: argparse.Namespace) -> None:
+    if not args.meta_file and not args.text:
+        print(
+            "Error: process requires --meta-file, --text, or both.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    job = PipelineJob(
+        inputs=args.input,
+        output_dir=args.output,
+        meta_file=args.meta_file,
+        watermark_text=args.text,
+        opacity=args.opacity,
+        max_resolution=args.max_resolution,
+        max_workers=args.max_workers,
+        file_timeout=args.file_timeout,
+        limit=args.limit,
+        log_file=args.log_file,
+        overwrite=not args.no_overwrite,
+        verbose=not args.quiet,
+        keep_intermediate=args.keep_intermediate,
+        work_dir=args.work_dir,
+    )
+    job.run()
+
+
 def run_mdd(args: argparse.Namespace) -> None:
     job = MetadataForMdd(
         mil_path=args.mil_file,
@@ -258,6 +341,7 @@ def main() -> None:
     handlers = {
         "export": run_export,
         "watermark": run_watermark,
+        "process": run_process,
         "mdd": run_mdd,
         "audit": run_audit,
     }

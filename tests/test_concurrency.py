@@ -125,3 +125,27 @@ def test_file_timeout_cli_default_and_override():
 
     assert defaults.file_timeout == 300.0
     assert custom.file_timeout == 12.5
+
+
+def test_result_sent_just_before_exit_is_not_reported_as_crash(monkeypatch):
+    """Regression: a worker that sends its result and exits between wait()
+    and the liveness check was reported as 'Worker exited with code 0'."""
+    import mil_kit.concurrency as concurrency
+
+    def wait_never_ready(connections, timeout=None):
+        # Simulate the result arriving just after wait() returns.
+        time.sleep(0.05)
+        return []
+
+    monkeypatch.setattr(concurrency, "wait", wait_never_ready)
+    jobs = [
+        ProcessJob(path=Path(f"{i}.png"), args=("ok", f"done-{i}"))
+        for i in range(3)
+    ]
+
+    outcomes = list(
+        run_process_jobs(jobs, _test_worker, max_workers=2, timeout=10)
+    )
+
+    assert sorted(o.result for o in outcomes) == ["done-0", "done-1", "done-2"]
+    assert not any(o.crashed for o in outcomes)

@@ -8,7 +8,8 @@ A Python toolkit for batch processing images, with a focus on PSD to image conve
 
 ## Features
 
-- **Two main commands**: `export` and `watermark`.
+- **Main commands**: `process` (all-in-one), `export`, and `watermark`.
+- 📦 **`process`**: Verify zip downloads, extract PSDs, export to PNG, and watermark in one command.
 - 🚀 Batch process multiple files in a directory.
 - ⚡ Parallel processing for faster execution.
 - 🛡️ Per-file process isolation and timeouts prevent corrupt files from
@@ -41,7 +42,26 @@ uv add mil-kit
 
 ### Command Line
 
-`mil-kit` provides the following commands: `export`, `watermark`, `mdd`, and `audit`.
+`mil-kit` provides the following commands: `process`, `export`, `watermark`, `mdd`, and `audit`.
+
+#### `process`
+
+Run the whole workflow on zip downloads (e.g. from OneDrive) in one command:
+
+1. Check every zip is intact (valid archive, every file passes its CRC check, contains PSDs). If any zip fails, nothing is processed and the bad downloads are listed.
+2. Extract the PSD files (`__MACOSX` and hidden files are ignored).
+3. Hide non-image layers and export each PSD as PNG.
+4. Watermark the PNGs, the same as `watermark`.
+
+```bash
+mil-kit process -i /path/to/downloads -m /path/to/mil.xlsx -o /path/to/output
+```
+
+`-i` takes one or more zip files, or directories whose zip files are all used. Intermediate files go in `.mil-kit-work` inside the output directory and are removed when done; use `--keep-intermediate` to keep them or `--work-dir` to put them elsewhere. PSDs that fail export are copied to `failed_files/` in the output directory. The step-by-step `export` and `watermark` commands still work on their own.
+
+```bash
+mil-kit process -i OneDrive_1.zip OneDrive_2.zip -m mil.xlsx -t "ASM-MIL" -o output --max-resolution 2000
+```
 
 #### `export`
 
@@ -106,6 +126,15 @@ The CSV is written to `results/mil_country_audit.csv` by default. Use `-o` to ch
 - `--log-file`: Path to a log file.
 - `--no-overwrite`: Skip files that already exist in the output directory.
 - `--quiet`: Suppress detailed progress output.
+
+#### `process` Specific Options
+
+- `-i, --input`: Zip file(s) or directories of zip files (required).
+- `-o, --output`: Output directory for watermarked PNGs (required).
+- `-m, --meta-file`, `-t, --text`, `--opacity`: Same as `watermark`.
+- `--work-dir`: Where to put intermediate files (default: output directory).
+- `--keep-intermediate`: Keep extracted PSDs and unwatermarked PNGs.
+- Also accepts `--max-resolution`, `--limit`, `--max-workers`, `--file-timeout`, `--log-file`, `--no-overwrite`, and `--quiet`.
 
 #### `watermark` Specific Options
 
