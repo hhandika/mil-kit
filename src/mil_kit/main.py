@@ -152,7 +152,12 @@ def get_arg() -> argparse.ArgumentParser:
     process_parser.add_argument(
         "-o", "--output",
         required=True,
-        help="Output directory for the watermarked PNG files",
+        help="Output directory for the watermarked images",
+    )
+    process_parser.add_argument(
+        "-f", "--output-format",
+        default="png",
+        help="Format of the final watermarked images (default: png)",
     )
     process_source = process_parser.add_argument_group(
         "watermark source (at least one required)"
@@ -309,6 +314,7 @@ def run_process(args: argparse.Namespace) -> None:
         verbose=not args.quiet,
         keep_intermediate=args.keep_intermediate,
         work_dir=args.work_dir,
+        output_format=args.output_format,
     )
     job.run()
 

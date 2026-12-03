@@ -24,7 +24,8 @@ from mil_kit.psd.batch import BatchJob
 from mil_kit.watermark.batch import WatermarkJob
 
 WORK_DIR_NAME = ".mil-kit-work"
-OUTPUT_FORMAT = "png"
+# Lossless format for the export step; the final format is configurable.
+INTERMEDIATE_FORMAT = "png"
 
 
 class PipelineJob:
@@ -46,6 +47,7 @@ class PipelineJob:
         verbose: bool = True,
         keep_intermediate: bool = False,
         work_dir: Optional[str | Path] = None,
+        output_format: str = "png",
     ) -> None:
         if not meta_file and not watermark_text:
             raise ValueError("Either meta_file or watermark_text must be provided.")
@@ -53,6 +55,13 @@ class PipelineJob:
             raise ValueError("opacity must be between 0.0 and 1.0.")
         if limit is not None and limit < 1:
             raise ValueError("limit must be at least 1.")
+
+        self.output_format = output_format.lower()
+        if self.output_format not in WatermarkJob.SUPPORTED_FORMATS:
+            raise ValueError(
+                f"Unsupported format: {self.output_format}. "
+                f"Supported formats: {', '.join(WatermarkJob.SUPPORTED_FORMATS)}"
+            )
 
         self.zip_paths = collect_zips(inputs)
         self.output_dir = Path(output_dir).expanduser()
@@ -107,7 +116,7 @@ class PipelineJob:
             results["export"] = BatchJob(
                 input_dir=str(self.psd_dir),
                 output_dir=str(self.png_dir),
-                output_format=OUTPUT_FORMAT,
+                output_format=INTERMEDIATE_FORMAT,
                 max_workers=self.max_workers,
                 file_timeout=self.file_timeout,
                 max_resolution=self.max_resolution,
@@ -123,7 +132,7 @@ class PipelineJob:
                 meta_file=self.meta_file,
                 watermark_text=self.watermark_text,
                 output_dir=str(self.output_dir),
-                output_format=OUTPUT_FORMAT,
+                output_format=self.output_format,
                 opacity=self.opacity,
                 max_workers=self.max_workers,
                 file_timeout=self.file_timeout,
@@ -147,7 +156,7 @@ class PipelineJob:
 
     def _existing_output_stems(self) -> set[str]:
         return {
-            p.stem for p in self.output_dir.glob(f"*.{OUTPUT_FORMAT}") if p.is_file()
+            p.stem for p in self.output_dir.glob(f"*.{self.output_format}") if p.is_file()
         }
 
     def _keep_failed_exports(self) -> None:

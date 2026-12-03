@@ -130,7 +130,8 @@ The CSV is written to `results/mil_country_audit.csv` by default. Use `-o` to ch
 #### `process` Specific Options
 
 - `-i, --input`: Zip file(s) or directories of zip files (required).
-- `-o, --output`: Output directory for watermarked PNGs (required).
+- `-o, --output`: Output directory for the watermarked images (required).
+- `-f, --output-format`: Final image format (default: png). Exports are kept lossless until the watermark step.
 - `-m, --meta-file`, `-t, --text`, `--opacity`: Same as `watermark`.
 - `--work-dir`: Where to put intermediate files (default: output directory).
 - `--keep-intermediate`: Keep extracted PSDs and unwatermarked PNGs.

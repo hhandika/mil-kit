@@ -189,3 +189,21 @@ def test_process_cli_arguments():
     assert args.input == ["a.zip", "b"]
     assert args.limit == 2
     assert args.keep_intermediate is False
+
+
+def test_pipeline_webp_output_at_max_resolution(tmp_path):
+    _make_zip(tmp_path / "a.zip", {"1234.psd": SAMPLE_PSD.read_bytes()})
+
+    _job(tmp_path, [tmp_path / "a.zip"], output_format="webp", max_resolution=50).run()
+
+    out = tmp_path / "out" / "1234.webp"
+    with Image.open(out) as img:
+        assert img.format == "WEBP"
+        assert max(img.size) <= 50
+    assert not list((tmp_path / "out").glob("*.png"))
+
+
+def test_pipeline_rejects_unknown_format(tmp_path):
+    _download_zip(tmp_path / "a.zip")
+    with pytest.raises(ValueError, match="Unsupported format"):
+        _job(tmp_path, [tmp_path / "a.zip"], output_format="gif")

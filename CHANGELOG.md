@@ -7,9 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-3
+
 - Add `audit` command to flag MIL images taken outside the species' MDD country distribution.
 - Add `setting` column (`captive`, `museum`, `wild`) to the audit output.
 - Add `process` command: verify zip downloads are intact, extract PSDs, export to PNG with non-image layers hidden, and watermark in one step.
+- Add `-f/--output-format` to `process` (default: png), e.g. `-f webp --max-resolution 540` for the web catalog.
 - Fix finished files sometimes being reported as "Worker crashed - Worker exited with code 0" and copied to `failed_files/`.
 
 ## [0.10.0] - 2026-9-7
